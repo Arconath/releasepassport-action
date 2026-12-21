@@ -85,6 +85,14 @@ export async function authenticate(env,script,origin,workflowSHA){
  }catch(error){fail(['AUTH_ENV_INVALID','AUTH_SCRIPT_INVALID','AUTH_STATE_INVALID'].includes(error.message)?error.message:'AUTH_SETUP_FAILED');}
  finally{await rm(dir,{recursive:true,force:true});}
 }
+// Worst result wins: failed, then inconclusive (includes cancelled), then error.
+export function overallStatus(runs){
+ if(runs.every(r=>r.status==='passed'))return 'passed';
+ if(runs.some(r=>r.status==='failed'))return 'failed';
+ if(runs.some(r=>r.status==='inconclusive'||r.status==='cancelled'))return 'inconclusive';
+ return 'error';
+}
+export function summaryLines(runs){return runs.map(r=>'ReleasePassport run '+r.id+': '+r.status+(r.reason_code?' ('+String(r.reason_code).replace(/[^\w.-]/g,'')+')':''));}
 export async function runAction(env=process.env,hooks={}){
  const fetcher=hooks.fetch||fetch;
  if(!['push','workflow_dispatch','workflow_run','deployment_status'].includes(env.GITHUB_EVENT_NAME)||!env.GITHUB_REF?.startsWith('refs/heads/')||!env.GITHUB_REPOSITORY_ID||!env.GITHUB_RUN_ID||!env.GITHUB_RUN_ATTEMPT||!env.GITHUB_JOB)fail('UNTRUSTED_WORKFLOW');
@@ -106,9 +114,12 @@ export async function runAction(env=process.env,hooks={}){
   await jsonRequest(fetcher,API+'/ci/auth-state',{method:'POST',headers,body:JSON.stringify({storage_state:state,expires_at:new Date(Math.min(Date.now()+3600000,Date.parse(session.expires_at))).toISOString()})},'AUTH_UPLOAD_UNCERTAIN');
  }
  const admitted=await jsonRequest(fetcher,API+'/ci/runs',{method:'POST',headers,body:JSON.stringify({...(ids.length?{mission_ids:ids}:{}),idempotency_key:key})},'DISPATCH_UNCERTAIN_CHECK_RUN_HISTORY');
- if(!admitted||!Array.isArray(admitted.runs)||!admitted.runs.length||admitted.runs.length>10||admitted.runs.some(r=>!r||!UUID.test(r.id))||new Set(admitted.runs.map(r=>r.id)).size!==admitted.runs.length)fail('DISPATCH_UNCERTAIN_CHECK_RUN_HISTORY');
+ if(!admitted||!Array.isArray(admitted.runs)||!admitted.runs.length||admitted.runs.length>30||admitted.runs.some(r=>!r||!UUID.test(r.id))||new Set(admitted.runs.map(r=>r.id)).size!==admitted.runs.length)fail('DISPATCH_UNCERTAIN_CHECK_RUN_HISTORY');
+ const runIds=admitted.runs.map(r=>r.id);
+ try{return await waitForRuns();}catch(error){error.runIds=runIds;error.status??='error';throw error;}
+ async function waitForRuns(){
  const deadline=Math.min(Date.now()+timeout*1000,Date.parse(session.expires_at));
- const pending=new Set(admitted.runs.map(r=>r.id));const results=[];
+ const pending=new Set(runIds);const results=[];
  while(pending.size){
   checkDeadline(deadline);
   for(const id of pending){
@@ -121,10 +132,21 @@ export async function runAction(env=process.env,hooks={}){
   if(pending.size)await (hooks.sleep||sleep)(Math.min(2000,Math.max(1,deadline-Date.now())));
  }
  checkDeadline(deadline);
- if(results.some(r=>r.status!=='passed'))fail('QA_NOT_PASSED');
- return {status:'passed',run_ids:results.map(r=>r.id)};
+ const status=overallStatus(results);
+ if(status!=='passed'){const error=Error('QA_NOT_PASSED');error.status=status;error.runs=results;throw error;}
+ return {status:'passed',run_ids:results.map(r=>r.id),runs:results};
+ }
 }
+async function writeOutputs(status,ids){if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status='+status+'\nrun-ids='+ids.join(',')+'\n');}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- try{const result=await runAction();if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'status=passed\nrun-ids='+result.run_ids.join(',')+'\n');console.log('ReleasePassport QA passed.');}
- catch(error){console.error('ReleasePassport: '+(/^[A-Z_]+$/.test(error.message)?error.message:'ACTION_FAILED'));process.exitCode=1;}
+ try{
+  const result=await runAction();
+  for(const line of summaryLines(result.runs))console.log(line);
+  await writeOutputs('passed',result.run_ids);console.log('ReleasePassport QA passed.');
+ }catch(error){
+  for(const line of summaryLines(error.runs||[]))console.log(line);
+  const status=['failed','inconclusive','error'].includes(error.status)?error.status:'error';
+  try{await writeOutputs(status,error.runIds||[]);}catch{/* outputs are best effort once the action has failed */}
+  console.error('ReleasePassport: '+(/^[A-Z_]+$/.test(error.message)?error.message:'ACTION_FAILED')+' (status '+status+')');process.exitCode=1;
+ }
 }
