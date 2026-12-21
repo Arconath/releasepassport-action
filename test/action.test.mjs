@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runAction, childEnvironment, scopedState, verifyCheckout } from '../index.mjs';
+import { runAction, childEnvironment, scopedState, verifyCheckout, overallStatus, summaryLines } from '../index.mjs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,4 +125,39 @@ test('attestation ignores local Git replacement objects',async()=>{
   git('replace','-d',trusted);git('reset','--hard',trusted);
   await verifyCheckout(dir,trusted,'auth.mjs');
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('failures carry a status and the admitted run IDs for the outputs',async()=>{
+ const fetcher=status=>async url=>{
+  if(url.includes('pipelines.'))return response({value:'jwt'});
+  if(url.endsWith('/ci/sessions'))return response({token:'ci-secret',expires_at:new Date(Date.now()+900000).toISOString(),project_id:project,origin:'https://preview.example.com',commit_sha:'a'.repeat(40),workflow_sha:'b'.repeat(40)});
+  if(url.endsWith('/ci/runs'))return response({runs:[{id:runID,status:'queued'}]});
+  if(status==='broken')throw Error('network');
+  return response({run:{id:runID,status,reason_code:'ASSERTION_FAILED'}});
+ };
+ await assert.rejects(runAction(env,{fetch:fetcher('failed'),sleep:async()=>{}}),error=>error.message==='QA_NOT_PASSED'&&error.status==='failed'&&error.runIds.join()===runID&&error.runs[0].id===runID);
+ await assert.rejects(runAction(env,{fetch:fetcher('inconclusive'),sleep:async()=>{}}),error=>error.status==='inconclusive');
+ await assert.rejects(runAction(env,{fetch:fetcher('broken'),sleep:async()=>{}}),error=>error.message==='RUN_STATUS_UNAVAILABLE'&&error.status==='error'&&error.runIds.join()===runID);
+ await assert.rejects(runAction({...env,'INPUT_PROJECT-ID':'nope'},{fetch:()=>{throw Error('x');}}),error=>error.status===undefined&&error.runIds===undefined);
+});
+test('overall status ranks failed above inconclusive above error, and lines list each run',()=>{
+ assert.equal(overallStatus([{status:'passed'},{status:'failed'},{status:'error'}]),'failed');
+ assert.equal(overallStatus([{status:'error'},{status:'cancelled'}]),'inconclusive');
+ assert.equal(overallStatus([{status:'error'}]),'error');
+ assert.equal(overallStatus([{status:'passed'}]),'passed');
+ assert.deepEqual(summaryLines([{id:runID,status:'failed',reason_code:'assertion_failed'}]),['ReleasePassport run '+runID+': failed (assertion_failed)']);
+});
+test('accepts multi-viewport batches up to 30 admitted runs and rejects batches over 30',async()=>{
+ const makeRuns=n=>Array.from({length:n},(_,i)=>({id:'33333333-3333-4333-8333-'+String(i+1).padStart(12,'0'),status:'queued'}));
+ const fetcher=count=>async url=>{
+  if(url.includes('pipelines.'))return response({value:'jwt'});
+  if(url.endsWith('/ci/sessions'))return response({token:'ci-secret',expires_at:new Date(Date.now()+900000).toISOString(),project_id:project,origin:'https://preview.example.com',commit_sha:'a'.repeat(40),workflow_sha:'b'.repeat(40)});
+  if(url.endsWith('/ci/runs'))return response({runs:makeRuns(count)});
+  const id=url.split('/').at(-1);
+  return response({run:{id,status:'passed'}});
+ };
+ const ok=await runAction(env,{fetch:fetcher(12),sleep:async()=>{}});
+ assert.equal(ok.status,'passed');
+ assert.equal(ok.run_ids.length,12);
+ await assert.rejects(runAction(env,{fetch:fetcher(31),sleep:async()=>{}}),/DISPATCH_UNCERTAIN_CHECK_RUN_HISTORY/);
 });

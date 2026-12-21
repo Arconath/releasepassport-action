@@ -1,5 +1,8 @@
 name: ReleasePassport Vision QA
 description: Verify a preview, refresh testing authentication in your CI, and wait for scoped QA results.
+branding:
+  icon: shield
+  color: blue
 inputs:
   project-id:
     description: ReleasePassport project UUID.
@@ -21,9 +24,9 @@ inputs:
     default: '900'
 outputs:
   status:
-    description: Passed only when every admitted mission passes.
+    description: One of passed, failed, inconclusive or error. Set on every outcome, including failures; passed only when every admitted mission passes.
   run-ids:
-    description: Comma-separated admitted QA run IDs.
+    description: Comma-separated admitted QA run IDs; empty when none were admitted. Set on every outcome, including failures.
 runs:
   using: node24
   main: index.mjs

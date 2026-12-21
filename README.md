@@ -1,21 +1,62 @@
 # ReleasePassport Vision QA Action
 
-Run approved web QA missions against an independently verified GitHub deployment. Configure the repository, environment, ownership proof and trusted workflow in ReleasePassport, then use the generated workflow with an immutable Action commit pin.
+Run deterministic AI browser tests on every deploy in fresh isolated Chromium viewports (desktop 1440x900, tablet 768x1024, mobile 393x852) and post commit-scoped check results back to GitHub.
 
-The Action exchanges the job’s GitHub OIDC identity for a short-lived deployment-scoped session. Grant the QA job `contents: read` and `id-token: write`. Run it from the configured workflow on `main`; use `workflow_run` after a successful same-repository deployment workflow, or a manual dispatch. Do not check out pull-request code with testing-account secrets. The job checks out `${{ github.workflow_sha }}` with credential persistence disabled. Supply either a GitHub deployment ID or its target commit SHA; an optional preview URL must match the independently verified deployment origin.
+**No silent test rewrites:** AI adapts to layout changes while navigating, but deterministic code grades every locked assertion. A broken price, missing checkout button or console error always fails.
 
-## Automatic testing-account login
+## Quick start (OIDC, no static API secret)
 
-An optional committed `.mjs` module exports `default async function({page,baseURL})`. It signs into the verified application using explicitly selected `RP_TEST_*` environment variables from your own CI secrets and waits for an authenticated page. Set `auth-setup-script` to its relative path and `auth-env` to the selected variable names. Arconath credentials and AI keys are never needed by this Action.
+Generate a pinned workflow from your ReleasePassport project's **CI setup** tab, or configure a workflow triggered after deployment:
 
-Commit an exact Playwright development dependency and its lockfile at your repository root. Install dependencies from that lockfile with lifecycle scripts disabled, then run `./node_modules/.bin/playwright install --with-deps chromium` before invoking this Action. Generated workflows support npm and pnpm. Monorepos and generated dependencies need reviewed trusted preparation. Use a fresh checkout: tracked symlinks, submodules and `.gitattributes` are rejected. This checkout check attests tracked source bytes; it does not sandbox trusted setup code or attest untracked dependencies.
+```yaml
+name: ReleasePassport QA
+on:
+  workflow_run:
+    workflows: ["Deploy Preview"]
+    types: [completed]
 
-Login runs in a bounded child process with explicitly selected testing credentials; its logs are suppressed. Only the verified origin’s supported Secure host cookies and local storage are exported into an expiring session. Temporary state is private and cleaned up. Interactive MFA and unsupported authentication need an application-specific test-login flow; this Action does not bypass them.
+jobs:
+  qa:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: Arconath/releasepassport-action@<pinned-commit-sha>
+        id: qa
+        with:
+          project-id: ${{ vars.RELEASEPASSPORT_PROJECT_ID }}
+          deployment-sha: ${{ github.event.workflow_run.head_sha }}
+```
 
-## Results and limits
+## Inputs
 
-`status` is `passed` only when every admitted mission passes. `run-ids` contains the admitted run IDs. Failed, uncertain, cancelled and timed-out outcomes fail the Action. The total polling deadline is bounded to 900 seconds. Non-idempotent requests are not automatically retried. Ordinary ReleasePassport gates, quotas, private evidence and AI spending limits still apply; this helper does not grant extra usage.
+| Input | Required | Description |
+| --- | --- | --- |
+| `project-id` | Yes | ReleasePassport project UUID. |
+| `deployment-id` | One of ID/SHA | Successful GitHub deployment ID. |
+| `deployment-sha` | One of ID/SHA | Upstream deployment commit SHA. |
+| `preview-url` | No | Optional public HTTPS URL to cross-check against the deployment origin. |
+| `mission-ids` | No | Comma-separated approved test UUIDs (max 10 missions, up to 30 viewport runs). Defaults to all active tests. |
+| `auth-setup-script` | No | Optional committed `.mjs` Playwright login helper exporting `default async function({ page, baseURL })`. |
+| `auth-env` | No | Explicit `RP_TEST_*` env var names passed to `auth-setup-script`. |
+| `wait-timeout-seconds` | No | Wait timeout from `1` to `900` seconds (default `900`). |
 
-## Development
+## Outputs
 
-Requires Node 24. Run `npm ci --ignore-scripts`, `./node_modules/.bin/playwright install chromium`, and `npm test`. Tests use synthetic HTTP/browser fixtures and never invoke paid AI. The maintained source is independently tested before an immutable commit is configured in ReleasePassport.
+| Output | Description |
+| --- | --- |
+| `status` | `passed`, `failed`, `inconclusive`, or `error` (always populated, even when the job fails). |
+| `run-ids` | Comma-separated admitted QA run IDs. |
+
+## Security model
+
+- Exchanges the GitHub job OIDC JWT for a short-lived deployment-scoped session (no stored API key).
+- Supports up to 10 approved missions across desktop, tablet and mobile (up to 30 admitted runs per dispatch).
+- Fails closed on failed, inconclusive, cancelled, timed-out or provider-error runs.
+- Learn more at [releasepassport.com/docs](https://releasepassport.com/docs).

@@ -19,5 +19,5 @@ jobs:
         with:
           node-version: 24.22.1
       - run: npm ci --ignore-scripts
-      - run: ./node_modules/.bin/playwright install --with-deps chromium
+      - run: ./node_modules/.bin/playwright install chromium
       - run: npm test
